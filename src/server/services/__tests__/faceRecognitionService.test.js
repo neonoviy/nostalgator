@@ -509,4 +509,26 @@ describe('FaceRecognitionService.mergePersons', () => {
     await svc.mergePersons(1, [])
     assert.strictEqual(called, false, '$transaction не должен вызываться для пустого списка')
   })
+
+  it('должен пропускать source person при P2002 и не падать', async () => {
+    const prisma = createMockPrisma()
+    const svc = createService(prisma)
+    const store = prisma._getStore()
+
+    store.persons.push({ id: 1, faceCount: 1 })
+    store.persons.push({ id: 2, faceCount: 1 })
+    store.faces.push({ id: 10, personId: 2, descriptor: 'AAA' })
+    svc.recalculatePersonDescriptor = async () => {}
+
+    prisma.face.updateMany = async () => {
+      const err = new Error('unique constraint violation')
+      err.code = 'P2002'
+      throw err
+    }
+
+    await svc.mergePersons(1, [2])
+
+    assert.strictEqual(store.faces.find((f) => f.id === 10).personId, 2, 'Лицо не должно перемещаться при конфликте')
+    assert.ok(store.persons.find((p) => p.id === 2), 'Исходная персона не должна удаляться при конфликте')
+  })
 })

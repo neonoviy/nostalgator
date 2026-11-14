@@ -50,6 +50,11 @@ This project is heavily vibecoded. Even this Readme. Proceed accordingly.
 
 Node.js/Express backend + Vue 3 SPA. Face recognition runs in a separate Python process (`face_worker.py`) via stdin/stdout. Communication is via REST API + WebSocket for real-time events.
 
+## Requirements
+
+- **Node.js**: >= 22.12.0 (LTS)
+- **npm**: >= 10 (bundled with Node.js 22)
+
 ## Quick Start
 
 ```bash

@@ -1,4 +1,5 @@
 const logger = require('../utils/logger')
+const { withRetry } = require('../utils/retry')
 const { optionalAuth } = require('../middleware/auth')
 const { ERROR_CODES } = require('../middleware/responseHandler')
 
@@ -256,72 +257,80 @@ module.exports = (app, ctx) => {
 
         const trimmedName = name.trim()
 
-        const participant = await ctx.prisma.participant.upsert({
-          where: { name: trimmedName },
-          update: {},
-          create: { name: trimmedName },
-        })
+        const participant = await withRetry(
+          () =>
+            ctx.prisma.participant.upsert({
+              where: { name: trimmedName },
+              update: {},
+              create: { name: trimmedName },
+            }),
+          { logger, maxAttempts: 5, baseDelay: 1000 },
+        )
 
-        await ctx.prisma.person.update({
-          where: { id: face.personId },
-          data: { participantId: participant.id },
-        })
-
-        if (ctx.faceRecognitionService) {
-          const duplicatePersons = await ctx.prisma.person.findMany({
-            where: {
-              participantId: participant.id,
-              id: { not: face.personId },
-            },
-            select: { id: true },
-          })
-
-          if (duplicatePersons.length > 0) {
-            await ctx.faceRecognitionService.mergePersons(
-              face.personId,
-              duplicatePersons.map((p) => p.id),
-            )
-          }
-        }
+        await withRetry(
+          () =>
+            ctx.prisma.person.update({
+              where: { id: face.personId },
+              data: { participantId: participant.id },
+            }),
+          { logger, maxAttempts: 5, baseDelay: 1000 },
+        )
 
         let eventIds = []
-        if (ctx.faceRecognitionService) {
-          eventIds = await ctx.faceRecognitionService.ensureEventParticipantsForPerson(
-            face.personId,
-            participant.id,
-          )
-        } else {
-          const personFaces = await ctx.prisma.face.findMany({
-            where: { personId: face.personId },
-            include: { media: { select: { eventId: true } } },
-          })
-          eventIds = [...new Set(personFaces.map((f) => f.media.eventId))]
-          const events = await ctx.prisma.event.findMany({
-            where: { id: { in: eventIds } },
-            select: { id: true, allowedGroupIds: true },
-          })
-          const allowedGroupIdsByEvent = new Map(events.map((e) => [e.id, e.allowedGroupIds]))
-          for (const eventId of eventIds) {
-            await ctx.prisma.eventParticipant.upsert({
-              where: { eventId_participantId: { eventId, participantId: participant.id } },
-              update: {},
-              create: {
-                eventId,
-                participantId: participant.id,
-                allowedGroupIds: allowedGroupIdsByEvent.get(eventId) || null,
-              },
-            })
+        try {
+          if (ctx.faceRecognitionService) {
+            eventIds = await ctx.faceRecognitionService.ensureEventParticipantsForPerson(
+              face.personId,
+              participant.id,
+            )
+          } else {
+            const personFaces = await withRetry(
+              () =>
+                ctx.prisma.face.findMany({
+                  where: { personId: face.personId },
+                  include: { media: { select: { eventId: true } } },
+                }),
+              { logger, maxAttempts: 5, baseDelay: 1000 },
+            )
+            eventIds = [...new Set(personFaces.map((f) => f.media.eventId))]
+            const events = await withRetry(
+              () =>
+                ctx.prisma.event.findMany({
+                  where: { id: { in: eventIds } },
+                  select: { id: true, allowedGroupIds: true },
+                }),
+              { logger, maxAttempts: 5, baseDelay: 1000 },
+            )
+            const allowedGroupIdsByEvent = new Map(events.map((e) => [e.id, e.allowedGroupIds]))
+            for (const eventId of eventIds) {
+              await withRetry(
+                () =>
+                  ctx.prisma.eventParticipant.upsert({
+                    where: { eventId_participantId: { eventId, participantId: participant.id } },
+                    update: {},
+                    create: {
+                      eventId,
+                      participantId: participant.id,
+                      allowedGroupIds: allowedGroupIdsByEvent.get(eventId) || null,
+                    },
+                  }),
+                { logger, maxAttempts: 5, baseDelay: 1000 },
+              )
+            }
           }
+        } catch (error) {
+          logger.error('Failed to ensure event participants after face naming', error)
+          return res.error(ERROR_CODES.INTERNAL_ERROR, error.message)
         }
 
-        if (ctx.faceRecognitionService) {
-          await ctx.faceRecognitionService.recalculatePersonDescriptor(face.personId)
-        }
-
-        const updated = await ctx.prisma.person.findUnique({
-          where: { id: face.personId },
-          select: { faceCount: true },
-        })
+        const updated = await withRetry(
+          () =>
+            ctx.prisma.person.findUnique({
+              where: { id: face.personId },
+              select: { faceCount: true },
+            }),
+          { logger, maxAttempts: 5, baseDelay: 1000 },
+        )
 
         if (ctx.websocketService) {
           ctx.websocketService.notifyFaceParticipantsChanged({
@@ -330,6 +339,35 @@ module.exports = (app, ctx) => {
         }
 
         res.success({ participantId: participant.id, faceCount: updated?.faceCount ?? 0, eventIds })
+
+        if (ctx.faceRecognitionService) {
+          ;(async () => {
+            try {
+              const duplicatePersons = await withRetry(
+                () =>
+                  ctx.prisma.person.findMany({
+                    where: {
+                      participantId: participant.id,
+                      id: { not: face.personId },
+                    },
+                    select: { id: true },
+                  }),
+                { logger, maxAttempts: 5, baseDelay: 1000 },
+              )
+
+              if (duplicatePersons.length > 0) {
+                await ctx.faceRecognitionService.mergePersons(
+                  face.personId,
+                  duplicatePersons.map((p) => p.id),
+                )
+              }
+
+              await ctx.faceRecognitionService.recalculatePersonDescriptor(face.personId)
+            } catch (cleanupError) {
+              logger.error('Face name cleanup failed after participant was saved', cleanupError)
+            }
+          })()
+        }
       } catch (error) {
         logger.error('Failed to assign face name', error)
         res.error(ERROR_CODES.INTERNAL_ERROR, error.message)

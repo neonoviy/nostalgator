@@ -50,6 +50,11 @@
 
 Backend на Node.js/Express + SPA на Vue 3. Распознавание лиц выполняется в отдельном Python-процессе (`face_worker.py`) через stdin/stdout. Взаимодействие — REST API + WebSocket для событий в реальном времени.
 
+## Требования
+
+- **Node.js**: >= 22.12.0 (LTS)
+- **npm**: >= 10 (поставляется вместе с Node.js 22)
+
 ## Быстрый старт
 
 ```bash

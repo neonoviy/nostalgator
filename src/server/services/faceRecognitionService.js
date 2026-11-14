@@ -495,29 +495,41 @@ class FaceRecognitionService {
   async ensureEventParticipantsForPerson(personId, participantId) {
     if (!personId || !participantId) return []
 
-    const faces = await this.prisma.face.findMany({
-      where: { personId },
-      select: { media: { select: { eventId: true } } },
-    })
+    const faces = await withRetry(
+      () =>
+        this.prisma.face.findMany({
+          where: { personId },
+          select: { media: { select: { eventId: true } } },
+        }),
+      { logger, maxAttempts: 5, baseDelay: 1000 },
+    )
     const eventIds = [...new Set(faces.map((f) => f.media.eventId).filter((id) => id != null))]
     if (eventIds.length === 0) return []
 
-    const events = await this.prisma.event.findMany({
-      where: { id: { in: eventIds } },
-      select: { id: true, allowedGroupIds: true },
-    })
+    const events = await withRetry(
+      () =>
+        this.prisma.event.findMany({
+          where: { id: { in: eventIds } },
+          select: { id: true, allowedGroupIds: true },
+        }),
+      { logger, maxAttempts: 5, baseDelay: 1000 },
+    )
     const allowedGroupIdsByEvent = new Map(events.map((e) => [e.id, e.allowedGroupIds]))
 
     for (const eventId of eventIds) {
-      await this.prisma.eventParticipant.upsert({
-        where: { eventId_participantId: { eventId, participantId } },
-        update: {},
-        create: {
-          eventId,
-          participantId,
-          allowedGroupIds: allowedGroupIdsByEvent.get(eventId) || null,
-        },
-      })
+      await withRetry(
+        () =>
+          this.prisma.eventParticipant.upsert({
+            where: { eventId_participantId: { eventId, participantId } },
+            update: {},
+            create: {
+              eventId,
+              participantId,
+              allowedGroupIds: allowedGroupIdsByEvent.get(eventId) || null,
+            },
+          }),
+        { logger, maxAttempts: 5, baseDelay: 1000 },
+      )
     }
     return eventIds
   }
@@ -1184,14 +1196,28 @@ class FaceRecognitionService {
 
     for (const sourceId of sourceIds) {
       if (sourceId === targetId) continue
-      // Move all faces of the source person to the target person, then delete
-      // the now-empty source person. Done as plain sequential calls (no
-      // interactive transaction) to avoid Prisma P2028 under concurrent load.
-      await this.prisma.face.updateMany({
-        where: { personId: sourceId },
-        data: { personId: targetId },
-      })
-      const remaining = await this.prisma.face.count({ where: { personId: sourceId } })
+      try {
+        await withRetry(
+          () =>
+            this.prisma.face.updateMany({
+              where: { personId: sourceId },
+              data: { personId: targetId },
+            }),
+          { logger, maxAttempts: 5, baseDelay: 1000 },
+        )
+      } catch (error) {
+        if (error.code === 'P2002') {
+          logger.warn(
+            `mergePersons: skipped duplicate face conflict ${sourceId} -> ${targetId}: ${error.message}`,
+          )
+          continue
+        }
+        throw error
+      }
+      const remaining = await withRetry(
+        () => this.prisma.face.count({ where: { personId: sourceId } }),
+        { logger, maxAttempts: 5, baseDelay: 1000 },
+      )
       if (remaining === 0) {
         await this.prisma.person.delete({ where: { id: sourceId } }).catch(() => {})
       }
