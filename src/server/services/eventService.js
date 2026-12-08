@@ -284,6 +284,13 @@ class EventService {
       const oldPath = path.join(this.originalsPath, year, oldFolderName)
       const newPath = path.join(this.originalsPath, year, newFolderName)
 
+      // Suppress watcher events for all files inside both old and new folder paths
+      // during rename, so face/place detection is not re-triggered by moved files.
+      if (this.watcherService) {
+        this.watcherService.suppressPath(oldPath, 20000)
+        this.watcherService.suppressPath(newPath, 20000)
+      }
+
       let renameSucceeded = false
       let renameTimer = null
       try {
@@ -916,6 +923,13 @@ class EventService {
     // Set watcher flag BEFORE rename
     if (this.watcherService) {
       this.watcherService.setRenamingFlag(true)
+    }
+
+    // Suppress watcher events for all files inside both old and new folder paths
+    // during rename, so face/place detection is not re-triggered by moved files.
+    if (this.watcherService) {
+      this.watcherService.suppressPath(oldPath, 20000)
+      this.watcherService.suppressPath(newPath, 20000)
     }
 
     let renameTimer = null

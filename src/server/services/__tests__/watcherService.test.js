@@ -85,17 +85,42 @@ describe('WatcherService rename flag', () => {
     assert.strictEqual(dirRemovedCalled, false, 'удаление папки не должно обрабатываться во время переименования')
   })
 
-  it('handleFileRemoved должен подавляться при активном флаге переименования', async () => {
+  it('handleFileAdded не должен запускать scan/faces при активном флаге переименования', async () => {
     service.setRenamingFlag(true)
     let syncCalled = false
+    let faceQueued = false
     service.scanService.eventService.syncEventMedia = async () => {
       syncCalled = true
     }
     service.scanService.handlePathChanged = async () => {}
+    service.scanService.faceRecognitionService = {
+      queueGeneration: async () => { faceQueued = true },
+    }
+    service.scanService.autodetectFaces = true
 
-    await service.handleFileRemoved('/fake/Originals/2026/Test Event/photo.jpg')
+    await service.handleFileAdded('/fake/Originals/2026/Test Event/photo.jpg')
 
     assert.strictEqual(syncCalled, false, 'syncEventMedia не должна вызываться во время переименования')
+    assert.strictEqual(faceQueued, false, 'faces не должны ставиться в очередь во время переименования')
+  })
+
+  it('handleFileChanged не должен запускать scan/faces при активном флаге переименования', async () => {
+    service.setRenamingFlag(true)
+    let syncCalled = false
+    let faceQueued = false
+    service.scanService.eventService.syncEventMedia = async () => {
+      syncCalled = true
+    }
+    service.scanService.handlePathChanged = async () => {}
+    service.scanService.faceRecognitionService = {
+      queueGeneration: async () => { faceQueued = true },
+    }
+    service.scanService.autodetectFaces = true
+
+    await service.handleFileChanged('/fake/Originals/2026/Test Event/photo.jpg')
+
+    assert.strictEqual(syncCalled, false, 'syncEventMedia не должна вызываться во время переименования')
+    assert.strictEqual(faceQueued, false, 'faces не должны ставиться в очередь во время переименования')
   })
 
   it('обработка должна возобновляться после сброса флага', async () => {

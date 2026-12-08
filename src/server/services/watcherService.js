@@ -80,18 +80,27 @@ class WatcherService {
 
   /**
    * Проверить, подавлен ли путь.
+   * Поддерживает точное совпадение и вложенность файла внутри подавленной папки.
    * @param {string} filePath
    * @returns {boolean}
    */
   isSuppressed(filePath) {
     const normalized = normalizePath(filePath)
-    const expiry = this.suppressedPaths.get(normalized)
-    if (!expiry) return false
-    if (Date.now() > expiry) {
-      this.suppressedPaths.delete(normalized)
-      return false
+    let suppressed = false
+    for (const [suppressedPath, expiry] of this.suppressedPaths.entries()) {
+      if (Date.now() > expiry) {
+        this.suppressedPaths.delete(suppressedPath)
+        continue
+      }
+      if (
+        normalized === suppressedPath ||
+        normalized.startsWith(suppressedPath + '/') ||
+        normalized.startsWith(suppressedPath + '\\')
+      ) {
+        suppressed = true
+      }
     }
-    return true
+    return suppressed
   }
 
   /**
@@ -471,6 +480,10 @@ class WatcherService {
   // Обработка добавления файла
   async handleFileAdded(filePath) {
     if (!this.isEnabled) return
+    if (this.isRenaming) {
+      logger.warn('Ignoring file add (renaming in progress)')
+      return
+    }
     if (this.isSuppressed(filePath)) return
     if (!isMediaFile(filePath)) return
 
@@ -547,6 +560,10 @@ class WatcherService {
   // Обработка удаления файла
   async handleFileRemoved(filePath) {
     if (!this.isEnabled) return
+    if (this.isRenaming) {
+      logger.warn('Ignoring file removal (renaming in progress)')
+      return
+    }
     if (this.isSuppressed(filePath)) return
     if (!isMediaFile(filePath)) return
 
@@ -562,6 +579,10 @@ class WatcherService {
   // Обработка изменения (перезаписи) существующего файла
   async handleFileChanged(filePath) {
     if (!this.isEnabled) return
+    if (this.isRenaming) {
+      logger.warn('Ignoring file change (renaming in progress)')
+      return
+    }
     if (this.isSuppressed(filePath)) return
     if (!isMediaFile(filePath)) return
 
